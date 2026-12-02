@@ -8,3 +8,11 @@ yolov8*.pt
 # Python
 __pycache__/
 *.pyc
+
+# Sunucuya özel (erişim anahtarı / ntfy konusu / çocuğun görünüm imzası) — repoya girmesin
+server_config.json
+server_config.json.tmp
+tag.json
+tag.json.tmp
+state.json
+state.json.tmp

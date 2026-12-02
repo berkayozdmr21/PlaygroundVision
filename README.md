@@ -16,6 +16,76 @@ tehlike durumlarını izler:
 Bu, gerçek sistemdeki "aile mobilden çocuğunu etiketler, tehlike anında
 bildirim gelir" akışının masaüstünde denenebilir ilk prototipidir.
 
+## Telefon modu (çoklu aile · yaka numarası · bildirim) — `server.py`
+
+Güvenlik kamerasının bağlı olduğu PC'de çalışır. **Birçok aile** kendi telefonundan
+bağlanır, **kendi çocuğunu** etiketler ve yalnızca **kendi çocuğunun** alarmını alır.
+Çocuklar göğüslerinde ve sırtlarında **1–17 yaka numarası** taşır; sistem numarayı
+okuyup çocuğu numarasından tanır (kıyafet rengi yedek).
+
+```bash
+Sunucuyu_Baslat.bat                   # ya da: python server.py
+python server.py --source video.mp4   # kamera yoksa video ile demo
+python server.py --sessiz             # PC'de bip çalma, sadece telefonlara bildir
+```
+
+**Aile akışı**
+1. PC'de açılan sayfadaki **QR kodu** her aile kendi telefonuyla okutur (telefon ve PC
+   aynı Wi-Fi'da; Windows Güvenlik Duvarı sorarsa "Özel ağlar"a izin ver). Her telefon
+   kendine ait kalıcı bir aile kimliği alır.
+2. Çocuğu iki yoldan eklerler:
+   - Canlı görüntüde çocuğa **dokun** → ad + (isteğe bağlı) numara → *Etiketle*. Numara
+     boş bırakılırsa kameranın okuduğu numara kullanılır.
+   - **Numarayla ekle**: sadece numarayı seç; çocuk kadrajda numarası okununca
+     **otomatik** bağlanır.
+3. Aile kendi sürelerini seçer: *kadraj dışında kalma* ve *yerde hareketsiz kalma*.
+4. Telefonu kapatabilir. Çocuk **kadrajdan çıkıp** süre dolarsa ya da **yere düşüp**
+   hareketsiz kalırsa o ailenin telefonunda tam ekran alarm + sirenli/titreşimli uyarı
+   çıkar; alarm bitince "çözüldü", sürerse 60 sn'de bir hatırlatma gelir. Kamera
+   koparsa da uyarı gelir.
+5. Çocuğunu teslim alınca **Takibi bitir (çıkış)**: o aileye ait tüm kayıtlar silinir.
+
+**Çakışmalar:** Bir numara/çocuk aynı anda tek ailede olabilir (ikinci aile reddedilir).
+Takip iki çocuk arasında kayarsa (kesişme) numara uyuşmazlığı fark edilip doğru çocuk
+numarasından yeniden bulunur. Başka numaralı bir çocuk, kıyafeti benzese bile asla
+eşleştirilmez. Görüntü **aileye özel** çizilir: her aile yalnızca kendi çocuğunu
+vurgulanmış görür; başkalarının adı/etiketi paylaşılmaz (herkesin üstünde sadece yaka
+numarası görünür).
+
+**Numara okuma (`number_reader.py`):** göğüs/sırt bölgesi iskeletten kesilir, çevrimdışı
+OCR (RapidOCR) ile okunur; 1–17 dışındaki her şey (marka yazısı, logo) elenir. Okuma
+ayrı thread'de yapılır, tek yanlış okuma kimliği değiştirmez (oylama).
+*Yaka tasarımı için:* siyah-beyaz, kalın, sade rakam; göğüs ve sırtta ayrı ayrı; ne kadar
+büyük o kadar iyi. Sentetik ölçümde (temiz baskı) kişi kadrajda ≥ ~115 px boyundayken
+17/17 doğru okundu; gerçek kamerada sıkıştırma/bulanıklık nedeniyle bu eşik daha
+yüksektir — **kurulacağı kamerada gerçek yaka ile mutlaka denenmeli.** Yandan dönük
+çocukta omuz daraldığı için numara küçük görünür; göğüs + sırt numarası bunu telafi eder.
+
+**Gizlilik:** görüntü hiçbir yere **kaydedilmez**; kareler yalnızca bellekte işlenip
+yayınlanır. Diskte yalnızca aile/çocuk kaydı durur (`state.json`: ad, numara, kıyafet
+renk imzası) ve aile çıkış yapınca silinir.
+
+**Sayfa kapalıyken (gerçek push) bildirim — ntfy, isteğe bağlı:**
+Telefona [ntfy](https://ntfy.sh) uygulamasını kur. Sayfada (ntfy açıksa) aileye özel konu
+adı gösterilir; ona abone ol. `server_config.json` içinde aç:
+
+```json
+"ntfy": { "enabled": true, "server": "https://ntfy.sh",
+          "topic": "uzun-rastgele-bir-taban-konu", "token": "", "include_name": false }
+```
+
+> **Gizlilik:** ntfy açılırsa bildirim METNİ ("Çocuk 60 sn'dir yerde hareketsiz") ntfy
+> sunucusuna gider; görüntü **asla** gönderilmez. Varsayılan olarak çocuğun adı metne
+> konmaz (`include_name`). Her aileye ayrı konu (`<taban>-<aile kodu>`) üretilir, çıkışta
+> kod yenilenir. Konu adını bilen herkes bildirimi okuyabilir; hassasiyet istersen kendi
+> ntfy sunucunu kullan (`server`). Yayın erişimi, ilk çalıştırmada üretilen rastgele
+> **erişim anahtarı** ister (QR'daki bağlantıda gömülü, `server_config.json`'da saklı).
+
+Sınırlar (demo): yayın yalnızca aynı yerel ağda çalışır (internetten erişim için tünel /
+bulut aktarıcı gerekir); telefon tarafı tarayıcı/PWA (yerel Flutter uygulaması + FCM
+sonraki adım); her aile en fazla 4 çocuk ekler; aynı kamerada en fazla 17 numara.
+Telefon uçları: `GET /stream.mjpg?key=…&cid=…`, `WS /ws?key=…&cid=…`.
+
 ## Dosyalar
 
 | Dosya | Ne işe yarar |
@@ -23,7 +93,13 @@ bildirim gelir" akışının masaüstünde denenebilir ilk prototipidir.
 | `tracking_core.py` | Ortak çekirdek. `SafetyMonitor` = tespit + takip + kadraj-dışı + düşme + kavga + tek alarm. |
 | `violence_model.py` | Opsiyonel AI şiddet sınıflandırıcısı (MoViNet/VD-MIL veya ViT), ayrı thread'de çalışır. |
 | `clip_recorder.py` | Test sırasında kısa video klipleri kaydeder (kendi modelini eğitmek için veri). |
-| `desktop_app.py` | **Ana uygulama.** Modern Qt (PySide6) arayüzü. |
+| `server.py` | **Telefon sunucusu:** kamera + model + canlı yayın (MJPEG) + WebSocket + alarm. |
+| `web/index.html` | Telefon arayüzü (dokunarak etiketleme, durum, alarm, ayarlar). |
+| `number_reader.py` | Yaka numarası (1–17) okuma: göğüs kesiti + OCR + oylama. |
+| `notifier.py` | Bildirim katmanı (alarm başlangıç/bitiş/hatırlatma; telefon sayfası + ntfy). |
+| `overlay.py` | Kutu/iskelet/etiket çizimi (masaüstü ve telefon aynı görüntüyü kullanır). |
+| `desktop_app.py` | Masaüstü test arayüzü (Qt / PySide6). |
+| `tests/` | Birim testleri: `python -m unittest discover -s tests` |
 | `playground_test.py` | Sade OpenCV penceresi sürümü (yedek). |
 | `models/vdmil/` | VD-MIL kavga modeli ağırlıkları (CC BY-NC 4.0 — sadece test, bkz. `NOTICE.txt`). |
 | `dataset/` | Kaydedilen eğitim klipleri (`dataset/kavga/`, `dataset/normal/`). |
@@ -163,7 +239,7 @@ Tuşlar: `q` çıkış · `r` hedefi sıfırla · `f` kavga tespiti · `a` AI do
   ve çocuk bedeninde doğruluğu düşebilir. Sağlam sonuç için `dataset/`
   klasörüne kendi kliplerinizi toplayıp ince ayar (fine-tune) gerekir.
 - **VD-MIL modeli CC BY-NC 4.0** — ticari üründe kullanılamaz, sadece test.
-- Tek kamera, tek PC. Çoklu kamera ve mobil bildirim (push) kapsam dışı.
+- Tek kamera, tek PC. Çoklu kamera kapsam dışı. Telefon yayını yalnızca yerel ağda.
 
 ## Sırada ne var?
 
@@ -171,6 +247,8 @@ Tuşlar: `q` çıkış · `r` hedefi sıfırla · `f` kavga tespiti · `a` AI do
 - [x] Kavga / itiş-kakış tespiti (sezgisel + opsiyonel AI doğrulama)
 - [x] Eğitim klibi kaydetme (`dataset/`)
 - [ ] Kendi kliplerinle kavga modelini ince ayar (ticari-uygun model)
-- [ ] Mobil bildirim (FCM push) — mobil uygulamayla entegrasyon
+- [x] Telefona canlı yayın + dokunarak etiketleme + bildirim (web/PWA + ntfy)
+- [x] Çoklu aile / çoklu çocuk + yaka numarasıyla (1–17) kimlik
+- [ ] Yerel mobil uygulama (Flutter) + FCM push, internetten erişim
 - [ ] Marker/bileklik ile daha sağlam kimlik takibi
 - [ ] Çoklu kamera desteği

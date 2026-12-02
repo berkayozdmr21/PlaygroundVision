@@ -28,25 +28,14 @@ from PySide6.QtWidgets import (
 )
 
 from tracking_core import (
-    SafetyMonitor, KP_MIN_CONF,
+    SafetyMonitor,
     DEFAULT_MISSING_ALARM_SECONDS, DEFAULT_GROUND_ALARM_SECONDS,
 )
 from clip_recorder import ClipRecorder
+from overlay import draw_overlay
 
 TARGET_WIDTH = 960
 TARGET_HEIGHT = 540
-
-SKELETON_EDGES = [
-    (5, 6), (5, 7), (7, 9), (6, 8), (8, 10),
-    (5, 11), (6, 12), (11, 12),
-    (11, 13), (13, 15), (12, 14), (14, 16),
-]
-
-# --- Palet (BGR — OpenCV çizimleri için) --- #
-C_NORMAL = (120, 200, 100)     # yeşil
-C_TARGET = (70, 120, 255)      # turuncu-kırmızı
-C_FIGHT = (210, 70, 190)       # mor
-C_SKELETON = (235, 200, 90)    # camgöbeği
 
 # --- Palet (arayüz) --- #
 BG_DEEP = "#0a0c10"
@@ -183,7 +172,7 @@ class CameraWorker(QThread):
                 self._frame_times.append(time.time())
                 status["fps"] = self._fps()
 
-                self._draw_overlay(frame, status)
+                draw_overlay(frame, status, self.monitor.tracker.tracks)
                 self.frame_ready.emit(self._to_qimage(frame))
                 self.status_changed.emit(status)
 
@@ -201,69 +190,6 @@ class CameraWorker(QThread):
             return 0.0
         span = self._frame_times[-1] - self._frame_times[0]
         return (len(self._frame_times) - 1) / span if span > 0 else 0.0
-
-    # --- Çizim --- #
-    def _draw_overlay(self, frame, status):
-        target_id = status["target_id"]
-        tracks = self.monitor.tracker.tracks
-        fighters = set()
-        for a, b in status.get("fighting_pairs", []):
-            fighters.add(a)
-            fighters.add(b)
-
-        for track_id, track in tracks.items():
-            x1, y1, x2, y2 = [int(v) for v in track.bbox]
-            is_target = (track_id == target_id)
-            is_fight = track_id in fighters
-            color = C_FIGHT if is_fight else (C_TARGET if is_target else C_NORMAL)
-            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-
-            label = f"HEDEF {track_id}" if is_target else str(track_id)
-            if is_target and status["fall_state"] == "monitoring":
-                label += f" · YERDE {int(status['seconds_on_ground'])}s"
-            elif is_target and status["fall_state"] == "alarm":
-                label += " · DUSME"
-            if is_fight:
-                label += " · KAVGA?"
-            self._chip(frame, label, x1, y1, color)
-
-            if is_target and track.keypoints is not None:
-                self._draw_skeleton(frame, track.keypoints)
-
-        for a, b in status.get("fighting_pairs", []):
-            if a in tracks and b in tracks:
-                ca = self._center(tracks[a].bbox)
-                cb = self._center(tracks[b].bbox)
-                cv2.line(frame, ca, cb, C_FIGHT, 2)
-
-        if status["alarm_active"]:
-            reason = status.get("alarm_reason")
-            bc = C_FIGHT if reason == "fight" else (0, 0, 255)
-            cv2.rectangle(frame, (0, 0), (frame.shape[1] - 1, frame.shape[0] - 1), bc, 6)
-
-    @staticmethod
-    def _center(bbox):
-        return (int((bbox[0] + bbox[2]) / 2), int((bbox[1] + bbox[3]) / 2))
-
-    @staticmethod
-    def _chip(frame, text, x, y, color):
-        font, scale, thick = cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1
-        (tw, th), _ = cv2.getTextSize(text, font, scale, thick)
-        y = max(th + 8, y)
-        cv2.rectangle(frame, (x, y - th - 8), (x + tw + 10, y), color, -1)
-        cv2.putText(frame, text, (x + 5, y - 5), font, scale, (20, 20, 20), thick, cv2.LINE_AA)
-
-    @staticmethod
-    def _draw_skeleton(frame, keypoints):
-        for a, b in SKELETON_EDGES:
-            if a < len(keypoints) and b < len(keypoints):
-                xa, ya, ca = keypoints[a]
-                xb, yb, cb = keypoints[b]
-                if ca >= KP_MIN_CONF and cb >= KP_MIN_CONF:
-                    cv2.line(frame, (int(xa), int(ya)), (int(xb), int(yb)), C_SKELETON, 2, cv2.LINE_AA)
-        for x, y, c in keypoints:
-            if c >= KP_MIN_CONF:
-                cv2.circle(frame, (int(x), int(y)), 3, C_SKELETON, -1, cv2.LINE_AA)
 
     @staticmethod
     def _to_qimage(frame_bgr):

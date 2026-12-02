@@ -4,6 +4,16 @@ ultralytics>=8.2.0
 numpy>=1.24.0
 PySide6>=6.6.0
 
+# Telefon sunucusu (server.py): canlı yayın + bildirim
+fastapi>=0.110
+uvicorn>=0.27
+websockets>=12.0
+qrcode>=7.4
+
+# Yaka numarası okuma (çevrimdışı OCR, modeller pakette gelir)
+rapidocr-onnxruntime>=1.3
+onnxruntime>=1.16
+
 # Kavga tespiti — AI doğrulaması (opsiyonel, "AI kavga doğrulaması" açılırsa)
 # MoViNet/VD-MIL modeli için (ÖNERİLEN):
 #   pip install "git+https://github.com/roggerfq/MoViNet-pytorch.git"
