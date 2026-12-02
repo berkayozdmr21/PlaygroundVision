@@ -19,11 +19,13 @@ import math
 import time
 import threading
 import collections
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 from ultralytics import YOLO
+
+from number_reader import NumberReader, NumberVotes, torso_crop
 
 
 # ----------------------------- VARSAYILAN AYARLAR ----------------------------- #
@@ -65,6 +67,13 @@ class Track:
     lost_frames: int = 0
     histogram: np.ndarray = None    # kıyafet rengi imzası
     keypoints: np.ndarray = None    # son bilinen iskelet
+    born: float = field(default_factory=time.time)  # ilk görüldüğü an
+    votes: NumberVotes = field(default_factory=NumberVotes)  # yaka numarası okumaları
+
+    @property
+    def number(self):
+        """Göğüs/sırttan okunup oylamayla kesinleşen yaka numarası (yoksa None)."""
+        return self.votes.number
 
 
 # --------------------------- ALARM SESİ --------------------------- #
@@ -323,16 +332,27 @@ class SimpleTracker:
 
 # --------------------------- HEDEF (KADRAJ DIŞI / YENİDEN TANIMA) --------------------------- #
 
+LOST_ID = 0   # hedef takibi bırakıldı (hiçbir gerçek takip kimliği 0 değildir)
+
 class TargetTracker:
     """
-    Seçilen hedefin durumu: "no_target" | "present" | "missing" | "alarm".
-    ("alarm" = kadraj dışı süresi eşiği aştı; sesi SafetyMonitor yönetir.)
+    Seçilen hedefin durumu:
+      "no_target" | "searching" | "present" | "missing" | "alarm"
+    ("alarm" = kadraj dışı süresi eşiği aştı; sesi SafetyMonitor yönetir.
+     "searching" = etiket imzası var ama çocuk henüz sahnede bulunamadı —
+     örn. sunucu yeniden başladı; alarm vermez, bulununca otomatik bağlanır.)
 
     Yeniden tanıma skoru kıyafet rengi + boy/en oranı birlikte hesaplanır.
+    Yanlış kişiyi "hedef" sanmamak için görünüm benzerliği ayrıca alt sınırı
+    (REID_MIN_APPEARANCE) geçmek zorundadır — sadece boy/en oranı yetmez.
     """
 
     REID_APPEARANCE_WEIGHT = 0.65
     REID_SHAPE_WEIGHT = 0.35
+    REID_MIN_APPEARANCE = 0.35     # görünüm benzerliği bunun altındaysa asla eşleşme sayılmaz
+    REID_BORN_GRACE = 1.0          # hedef kaybolmadan hemen önce doğan takipler de aday olabilir (sn)
+    REACQUIRE_THRESHOLD = 0.6      # kayıtlı imzayla sahnede arama: daha sıkı eşik
+    REACQUIRE_FRAMES = 5           # aynı kişi art arda bu kadar karede eşleşmeli
 
     def __init__(self, missing_alarm_seconds=DEFAULT_MISSING_ALARM_SECONDS,
                  reid_match_threshold=DEFAULT_REID_MATCH_THRESHOLD):
@@ -343,6 +363,10 @@ class TargetTracker:
         self.target_histogram = None
         self.target_shape_ratio = None
         self.missing_since = None
+        self.name = None        # etiketin görünen adı ("Ayşe")
+        self.number = None      # çocuğun yaka numarası (1-17); biliniyorsa kimlik budur
+        self.armed = False      # imza/numara var ama hedef henüz sahnede bulunmadı
+        self._reacquire = (None, 0)
 
         self.on_event = None
 
@@ -350,27 +374,119 @@ class TargetTracker:
         if self.on_event:
             self.on_event(message)
 
-    def select(self, track):
+    def select(self, track, name=None, number=None):
         self.target_id = track.track_id
         self.target_histogram = track.histogram
         self.target_shape_ratio = bbox_aspect_ratio(track.bbox)
         self.missing_since = None
-        self._log(f"Hedef seçildi (ID {track.track_id})")
+        self.armed = False
+        self._reacquire = (None, 0)
+        if name is not None:
+            self.name = name
+        self.number = number if number is not None else track.number
+        self._log(f"Hedef seçildi (ID {track.track_id}"
+                  + (f", numara {self.number}" if self.number is not None else "") + ")")
+
+    def arm(self, histogram=None, shape_ratio=None, name=None, number=None):
+        """
+        Çocuk sahnede görününce otomatik hedef olsun. İmza (renk/oran) ve/veya yaka
+        numarası verilir; sadece numara verilirse çocuk numarası okununca bağlanır.
+        """
+        self.target_id = None
+        self.target_histogram = histogram
+        self.target_shape_ratio = shape_ratio
+        self.missing_since = None
+        self.name = name
+        self.number = number
+        self.armed = True
+        self._reacquire = (None, 0)
+        self._log(f"Etiket yüklendi ({name or 'isimsiz'}"
+                  + (f", numara {number}" if number is not None else "") + "), sahnede aranıyor")
+
+    def signature(self):
+        """Kalıcı saklanabilir imza: (histogram, boy/en oranı) ya da None."""
+        if self.target_histogram is None or self.target_shape_ratio is None:
+            return None
+        return self.target_histogram, self.target_shape_ratio
 
     def reset(self):
-        if self.target_id is not None:
+        if self.target_id is not None or self.armed:
             self._log("Hedef seçimi sıfırlandı")
         self.target_id = None
         self.target_histogram = None
         self.target_shape_ratio = None
         self.missing_since = None
+        self.name = None
+        self.number = None
+        self.armed = False
+        self._reacquire = (None, 0)
 
-    def update(self, tracker, new_track_ids_for_detections):
+    def _score(self, track):
+        """(birleşik skor, görünüm skoru) — kayıtlı hedef imzasına karşı."""
+        appearance = histogram_similarity(self.target_histogram, track.histogram)
+        shape = shape_similarity(self.target_shape_ratio, bbox_aspect_ratio(track.bbox))
+        combined = appearance * self.REID_APPEARANCE_WEIGHT + shape * self.REID_SHAPE_WEIGHT
+        return combined, appearance
+
+    def _number_conflict(self, track):
+        """Hedefin numarası biliniyor ve bu takip FARKLI bir numara taşıyorsa True."""
+        return (self.number is not None and track.number is not None
+                and track.number != self.number)
+
+    def _bind(self, track):
+        self.target_id = track.track_id
+        self.target_histogram = track.histogram
+        self.target_shape_ratio = bbox_aspect_ratio(track.bbox)
+        self.missing_since = None
+        self.armed = False
+        self._reacquire = (None, 0)
+
+    def _search(self, tracker, claimed=()):
+        """Sahnede kayıtlı numaraya / imzaya uyan kişiyi arar (sunucu yeniden başlayınca, giriş sonrası)."""
+        best = None
+        for track in tracker.tracks.values():
+            if track.lost_frames > 0 or track.track_id in claimed or self._number_conflict(track):
+                continue
+            if self.number is not None and track.number == self.number:
+                self._bind(track)               # numara eşleşti: kesin, kare sayma gerekmez
+                self._log(f"Etiketli çocuk bulundu (numara {self.number}, ID {track.track_id})")
+                return "present"
+            combined, appearance = self._score(track)
+            if appearance >= self.REID_MIN_APPEARANCE and combined >= self.REACQUIRE_THRESHOLD:
+                if best is None or combined > best[0]:
+                    best = (combined, track)
+        if best is None:
+            self._reacquire = (None, 0)
+            return "searching"
+
+        candidate_id, count = self._reacquire
+        track = best[1]
+        count = count + 1 if candidate_id == track.track_id else 1
+        self._reacquire = (track.track_id, count)
+        if count < self.REACQUIRE_FRAMES:
+            return "searching"
+
+        self._bind(track)
+        self._log(f"Etiketli çocuk bulundu (ID {track.track_id}, benzerlik {best[0]:.2f})")
+        return "present"
+
+    def update(self, tracker, new_track_ids_for_detections=None, claimed=()):
+        """
+        claimed: BAŞKA çocuklara bağlı takip kimlikleri — bu hedef onları asla
+        kendine bağlamaz (iki aile aynı çocuğu / birbirinin çocuğunu etiketleyemez).
+        """
         if self.target_id is None:
-            return "no_target"
+            return self._search(tracker, claimed) if self.armed else "no_target"
 
-        if self.target_id in tracker.tracks:
-            current = tracker.tracks[self.target_id]
+        current = tracker.tracks.get(self.target_id)
+        if current is not None and self._number_conflict(current):
+            # Takip, etiketli çocuğun üzerinden başka numaralı çocuğa kaymış (örn. iki çocuk
+            # kesişti). Bağı bırak, doğru numarayı arayıp tekrar bağla.
+            self._log(f"Numara uyuşmuyor (beklenen {self.number}, görülen {current.number}) — yeniden aranıyor")
+            self.target_id = LOST_ID
+            current = None
+
+        if current is not None:
             self.target_histogram = current.histogram
             self.target_shape_ratio = bbox_aspect_ratio(current.bbox)
             if self.missing_since is not None:
@@ -382,24 +498,32 @@ class TargetTracker:
             self.missing_since = time.time()
             self._log("Hedef kadrajdan kayboldu, sayaç başladı")
 
-        for det_idx, new_id in new_track_ids_for_detections.items():
-            candidate = tracker.tracks[new_id]
-            appearance_score = histogram_similarity(self.target_histogram, candidate.histogram)
-            shape_score = shape_similarity(self.target_shape_ratio, bbox_aspect_ratio(candidate.bbox))
-            combined = (
-                appearance_score * self.REID_APPEARANCE_WEIGHT
-                + shape_score * self.REID_SHAPE_WEIGHT
-            )
-            if combined >= self.reid_match_threshold:
-                self._log(
-                    f"Hedef yeniden tanındı (ID {self.target_id} -> {new_id}, "
-                    f"benzerlik {combined:.2f})"
-                )
-                self.target_id = new_id
-                self.target_histogram = candidate.histogram
-                self.target_shape_ratio = bbox_aspect_ratio(candidate.bbox)
-                self.missing_since = None
-                return "present"
+        # Aday: numarası eşleşen herhangi bir kişi (kesin kanıt) YA DA hedef kaybolduktan
+        # SONRA (ya da hemen öncesinde) sahneye giren, kıyafet/oran olarak benzeyen kişi.
+        # Her karede değerlendirilir (çocuk yarım girse de kaçmaz). Zaten kadrajda olan
+        # kişiler renkle aday olmaz (benzer kıyafetli arkadaşı hedef sanma); numarası
+        # BAŞKA olan kişiler hiç aday olmaz.
+        best = None
+        for candidate in tracker.tracks.values():
+            if candidate.lost_frames > 0 or candidate.track_id == self.target_id                     or candidate.track_id in claimed or self._number_conflict(candidate):
+                continue
+            if self.number is not None and candidate.number == self.number:
+                rank, combined, by_number = 2.0, 1.0, True
+            else:
+                if candidate.born < self.missing_since - self.REID_BORN_GRACE:
+                    continue
+                combined, appearance = self._score(candidate)
+                if not (appearance >= self.REID_MIN_APPEARANCE and combined >= self.reid_match_threshold):
+                    continue
+                rank, by_number = combined, False
+            if best is None or rank > best[0]:
+                best = (rank, combined, candidate, by_number)
+        if best is not None:
+            _, combined, candidate, by_number = best
+            how = f"numara {self.number}" if by_number else f"benzerlik {combined:.2f}"
+            self._log(f"Hedef yeniden tanındı (ID {self.target_id} -> {candidate.track_id}, {how})")
+            self._bind(candidate)
+            return "present"
 
         elapsed = time.time() - self.missing_since
         if elapsed >= self.missing_alarm_seconds:
@@ -722,28 +846,65 @@ class FightMonitor:
         return "watching" if any_watching else "calm"
 
 
+# --------------------------- BİR ÇOCUK (HEDEF + DÜŞME) --------------------------- #
+
+class ChildMonitor:
+    """
+    Bir aileye ait bir çocuk: kendi hedefi (kadraj dışı / yeniden tanıma) ve kendi
+    düşme takibi, kendi süreleriyle. Aynı kamerada birçok aile, her biri kendi
+    çocuğu için ayrı ayrı alarm alır.
+    """
+
+    def __init__(self, child_id, owner=None,
+                 missing_seconds=DEFAULT_MISSING_ALARM_SECONDS,
+                 ground_seconds=DEFAULT_GROUND_ALARM_SECONDS):
+        self.child_id = child_id
+        self.owner = owner                      # aile kimliği (sunucu kullanır)
+        self.target = TargetTracker(missing_alarm_seconds=missing_seconds)
+        self.fall = FallMonitor(ground_seconds=ground_seconds)
+
+
 # --------------------------- HEPSİNİ BİRLEŞTİREN KATMAN --------------------------- #
+
+NUMBER_RETRY_SECONDS = 0.7        # numarası bilinmeyen kişiye en sık bu aralıkla OCR dene
+NUMBER_VERIFY_TARGET = 2.0        # etiketli çocuğun numarasını bu aralıkla doğrula (kimlik kaymasını yakalar)
+NUMBER_VERIFY_OTHER = 5.0         # diğerlerinin numarasını bu aralıkla doğrula
+NUMBER_MAX_REQUESTS_PER_FRAME = 2
+NUMBER_MIN_PERSON_HEIGHT = 90     # bundan küçük (uzak) kişide numara okunamaz
+
 
 class SafetyMonitor:
     """
     Tek giriş noktası: her kare için `process(frame)` çağır, durum sözlüğü al.
     Tespit + takip + kadraj-dışı + düşme + kavga mantığını birleştirir ve TEK
     alarmı yönetir (kadraj dışı VEYA düşme VEYA kavga -> alarm çalar).
+
+    İki kullanım biçimi:
+      - Tek hedef (masaüstü uygulaması): `self.target` / `self.fall` / `select_target_at`.
+      - Çoklu çocuk (telefon sunucusu): `add_child`, `tag_child_at`, `arm_child_number`;
+        her çocuğun durumu `status["children"]` içinde döner. Kimlik, çocuğun
+        yakasındaki numaradan (1-17, `numbers_enabled=True`) okunur; numara yoksa
+        kıyafet rengi + beden oranına düşülür.
     """
 
     def __init__(self, missing_alarm_seconds=DEFAULT_MISSING_ALARM_SECONDS,
                  ground_alarm_seconds=DEFAULT_GROUND_ALARM_SECONDS,
                  fight_enabled=True, use_violence_ai=False, violence_kind="movinet",
-                 model_name=DEFAULT_MODEL_NAME):
+                 model_name=DEFAULT_MODEL_NAME, sound_enabled=True, numbers_enabled=False):
+        self.sound_enabled = sound_enabled  # False: PC'de bip yok (sadece telefona bildirim)
         self._model_name = model_name
         self._use_violence_ai = use_violence_ai
         self._violence_kind = violence_kind
+        self._numbers_enabled = numbers_enabled
+        self.number_reader = None
         self.detector = None  # ilk kullanımda (tercihen worker thread'inde) yüklenir
         self.violence_classifier = None
         self.tracker = SimpleTracker()
         self.target = TargetTracker(missing_alarm_seconds=missing_alarm_seconds)
         self.fall = FallMonitor(ground_seconds=ground_alarm_seconds)
         self.fight = FightMonitor(enabled=fight_enabled)
+        self.children = {}               # child_id -> ChildMonitor
+        self.on_child_event = None       # (child, mesaj) — sunucu olayı ilgili aileye yollar
 
         self._alarm = AlarmPlayer()
         self.alarm_active = False
@@ -770,6 +931,8 @@ class SafetyMonitor:
             self.detector = PersonDetector(model_name=self._model_name)
         if self._use_violence_ai and self.fight.scorer is None:
             self._load_violence_ai()
+        if self._numbers_enabled and self.number_reader is None:
+            self.number_reader = NumberReader(on_event=self._emit)
 
     def _load_violence_ai(self):
         try:
@@ -792,19 +955,94 @@ class SafetyMonitor:
             self._load_violence_ai()
         self.fight.use_ai = bool(enabled) and self.fight.scorer is not None
 
-    def select_target_at(self, x, y):
-        """Verilen ekran noktasında bir kişi varsa hedef seçer. Başarılıysa True."""
+    # ---- tek hedef (masaüstü) ---- #
+    def _track_at(self, x, y):
+        """(x, y) noktasındaki kişi; kutular çakışıyorsa en küçük kutu. Hayalet takipler seçilmez."""
+        hits = []
         for track in self.tracker.tracks.values():
+            if track.lost_frames > 0:
+                continue
             x1, y1, x2, y2 = track.bbox
             if x1 <= x <= x2 and y1 <= y <= y2:
-                self.target.select(track)
-                self.fall.reset()
-                return True
-        return False
+                hits.append(((x2 - x1) * (y2 - y1), track))
+        return min(hits, key=lambda h: h[0])[1] if hits else None
+
+    def select_target_at(self, x, y, name=None):
+        """Verilen noktadaki kişiyi (tek) hedef seçer. Başarılıysa True."""
+        track = self._track_at(x, y)
+        if track is None:
+            return False
+        self.target.select(track, name=name)
+        self.fall.reset()
+        return True
 
     def reset_target(self):
         self.target.reset()
         self.fall.reset()
+
+    # ---- çoklu çocuk ---- #
+    def add_child(self, child_id, owner=None, missing_seconds=None, ground_seconds=None):
+        child = ChildMonitor(
+            child_id, owner,
+            missing_seconds=missing_seconds or DEFAULT_MISSING_ALARM_SECONDS,
+            ground_seconds=ground_seconds or DEFAULT_GROUND_ALARM_SECONDS)
+
+        def relay(message, _child=child):
+            if self.on_child_event:
+                self.on_child_event(_child, message)
+            else:
+                self._emit(message)
+
+        child.target.on_event = relay
+        child.fall.on_event = relay
+        self.children[child_id] = child
+        return child
+
+    def remove_child(self, child_id):
+        self.children.pop(child_id, None)
+
+    def _number_taken(self, number, exclude=None):
+        return any(c is not exclude and c.target.number == number for c in self.children.values())
+
+    def _claimed_ids(self, exclude=None):
+        return {c.target.target_id for c in self.children.values()
+                if c is not exclude and c.target.target_id}
+
+    def tag_child_at(self, child_id, x, y, name=None, number=None):
+        """
+        (x, y) noktasındaki kişiyi bu çocuk olarak etiketler. `number` verilirse (ailenin
+        girdiği yaka numarası) görülen numarayla uyuşması gerekir.
+        Döndürür: (sonuç, değer) — sonuç: "ok" | "nobody" | "claimed" | "number_mismatch" | "number_taken"
+        """
+        child = self.children[child_id]
+        track = self._track_at(x, y)
+        if track is None:
+            return "nobody", None
+        if track.track_id in self._claimed_ids(exclude=child):
+            return "claimed", None
+        if number is not None and track.number is not None and track.number != number:
+            return "number_mismatch", track.number
+        chosen = number if number is not None else track.number
+        if chosen is not None and self._number_taken(chosen, exclude=child):
+            return "number_taken", chosen
+        child.target.select(track, name=name, number=chosen)
+        child.fall.reset()
+        return "ok", chosen
+
+    def arm_child_number(self, child_id, number, name=None):
+        """Sadece numarayla kaydet: çocuk kadrajda numarası okununca otomatik bağlanır."""
+        child = self.children[child_id]
+        if self._number_taken(number, exclude=child):
+            return "number_taken"
+        child.target.arm(None, None, name=name, number=number)
+        child.fall.reset()
+        return "ok"
+
+    def reset_child(self, child_id):
+        child = self.children.get(child_id)
+        if child is not None:
+            child.target.reset()
+            child.fall.reset()
 
     def set_fight_enabled(self, enabled):
         self.fight.enabled = bool(enabled)
@@ -813,24 +1051,79 @@ class SafetyMonitor:
         """Düşük eşik = daha hassas (daha kolay kavga der)."""
         self.fight.agitation_threshold = float(threshold)
 
+    # ---- numara okuma ---- #
+    def _update_numbers(self, frame):
+        reader = self.number_reader
+        if reader is None or reader.failed:
+            return
+        tracks = self.tracker.tracks
+        now = time.time()
+
+        for track_id, number, _score, _t in reader.poll():
+            track = tracks.get(track_id)
+            if track is not None:
+                track.votes.add(number, now)
+        self._dedupe_numbers()
+
+        if not reader.ready or reader.busy:
+            return
+        bound = {c.target.target_id for c in self.children.values()
+                 if c.target.target_id}
+        wanted = []
+        for track in tracks.values():
+            if track.lost_frames > 0:
+                continue
+            x1, y1, x2, y2 = track.bbox
+            if (y2 - y1) < NUMBER_MIN_PERSON_HEIGHT:
+                continue
+            age = now - track.votes.last_try
+            if track.votes.number is None:
+                if age >= NUMBER_RETRY_SECONDS:
+                    wanted.append((0, -age, track.track_id, track))
+            else:
+                interval = NUMBER_VERIFY_TARGET if track.track_id in bound else NUMBER_VERIFY_OTHER
+                if age >= interval:
+                    wanted.append((1, -age, track.track_id, track))
+        wanted.sort(key=lambda w: w[:3])
+        for _, _, _, track in wanted[:NUMBER_MAX_REQUESTS_PER_FRAME]:
+            track.votes.last_try = now
+            crop = torso_crop(frame, track.bbox, track.keypoints)
+            if crop is not None:
+                reader.request(track.track_id, crop)
+
+    def _dedupe_numbers(self):
+        """Bir numara aynı anda tek kişide olabilir: en güçlü oyu alan kalır, diğerleri sıfırlanır."""
+        by_number = {}
+        for track in self.tracker.tracks.values():
+            if track.number is not None and track.lost_frames == 0:
+                by_number.setdefault(track.number, []).append(track)
+        for number, holders in by_number.items():
+            if len(holders) < 2:
+                continue
+            holders.sort(key=lambda t: (t.votes.strength, t.votes.last_seen), reverse=True)
+            for loser in holders[1:]:
+                loser.votes.clear()
+
+    # ---- ana döngü ---- #
     def process(self, frame):
         if self.detector is None:
             self.load_model()
 
         detections = self.detector.detect(frame)
         new_ids = self.tracker.update(frame, detections)
-        target_state = self.target.update(self.tracker, new_ids)
+        self._update_numbers(frame)
+        tracks = self.tracker.tracks
 
+        target_state = self.target.update(self.tracker, new_ids)
         target_track = None
-        if target_state == "present" and self.target.target_id in self.tracker.tracks:
-            target_track = self.tracker.tracks[self.target.target_id]
+        if target_state == "present" and self.target.target_id in tracks:
+            target_track = tracks[self.target.target_id]
         fall_state = self.fall.update(target_track)
-        fight_state = self.fight.update(self.tracker.tracks, frame)
+        fight_state = self.fight.update(tracks, frame)
 
         fall_alarm = (fall_state == "alarm")
         missing_alarm = (target_state == "alarm")
         fight_alarm = (fight_state == "alarm")
-        should_alarm = fall_alarm or missing_alarm or fight_alarm
         if fall_alarm:
             reason = "fall"
         elif fight_alarm:
@@ -840,8 +1133,55 @@ class SafetyMonitor:
         else:
             reason = None
 
+        # ---- çocuklar ---- #
+        fighters = set()
+        for a, b in self.fight.fighting_pairs:
+            fighters.add(a)
+            fighters.add(b)
+        children_status = []
+        taken_numbers = {c.target.number for c in self.children.values() if c.target.number is not None}
+        for child in list(self.children.values()):
+            tgt = child.target
+            state = tgt.update(self.tracker, None, claimed=self._claimed_ids(exclude=child))
+            track = tracks.get(tgt.target_id) if state == "present" else None
+            if track is not None and tgt.number is None and track.number is not None \
+                    and track.number not in taken_numbers:
+                tgt.number = track.number                 # numara sonradan okundu: kimlik artık bu
+                taken_numbers.add(track.number)
+                relay = tgt.on_event
+                if relay:
+                    relay(f"Çocuğun yaka numarası okundu: {tgt.number}")
+            c_fall = child.fall.update(track)
+            c_reason = None
+            if c_fall == "alarm":
+                c_reason = "fall"
+            elif track is not None and track.track_id in fighters:
+                c_reason = "fight"
+            elif state == "alarm":
+                c_reason = "missing"
+            children_status.append({
+                "child_id": child.child_id,
+                "owner": child.owner,
+                "name": tgt.name,
+                "number": tgt.number,
+                "state": state,
+                "track_id": track.track_id if track is not None else None,
+                "missing_elapsed": (time.time() - tgt.missing_since) if tgt.missing_since else 0.0,
+                "missing_limit": tgt.missing_alarm_seconds,
+                "fall_state": c_fall,
+                "on_ground": child.fall.ground_accum,
+                "ground_limit": child.fall.ground_seconds,
+                "alarm_reason": c_reason,
+            })
+
+        child_alarm = next((c for c in children_status if c["alarm_reason"]), None)
+        should_alarm = fall_alarm or missing_alarm or fight_alarm or child_alarm is not None
+        if reason is None and child_alarm is not None:
+            reason = child_alarm["alarm_reason"]
+
         if should_alarm and not self.alarm_active:
-            self._alarm.start()
+            if self.sound_enabled:
+                self._alarm.start()
             self.alarm_active = True
             self._emit("ALARM başladı")
         elif not should_alarm and self.alarm_active:
@@ -857,6 +1197,8 @@ class SafetyMonitor:
         return {
             "target_state": target_state,
             "target_id": self.target.target_id,
+            "target_name": self.target.name,
+            "target_armed": self.target.armed,
             "missing_elapsed": missing_elapsed,
             "missing_alarm_seconds": self.target.missing_alarm_seconds,
             "fall_state": fall_state,
@@ -867,13 +1209,17 @@ class SafetyMonitor:
             "fight_ai_active": self.fight.scorer is not None and self.fight.use_ai,
             "fight_last_ai_score": self.fight.last_ai_score,
             "fighting_pairs": list(self.fight.fighting_pairs),
-            "person_count": len(self.tracker.tracks),
+            "person_count": len(tracks),
             "alarm_active": self.alarm_active,
             "alarm_reason": self.alarm_reason,
+            "children": children_status,
+            "numbers_ready": bool(self.number_reader is not None and self.number_reader.ready),
         }
 
     def shutdown(self):
         self._alarm.stop()
         self.alarm_active = False
+        if self.number_reader is not None:
+            self.number_reader.stop()
         if self.fight.scorer is not None:
             self.fight.scorer.stop()

@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0c10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Oyun Alanı İzleme</title>
+<style>
+  :root {
+    --bg-deep:#0a0c10; --bg:#0e1116; --surface:#161b24; --surface-2:#1c222d; --border:#252c39;
+    --text:#e8eaee; --dim:#8a929f; --faint:#5a616d;
+    --accent:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --danger:#ef4444; --fight:#a855f7;
+  }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; background:var(--bg); color:var(--text);
+    font:15px/1.4 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; }
+  body { padding-bottom:calc(24px + env(safe-area-inset-bottom)); }
+  .wrap { max-width:640px; margin:0 auto; padding:0 14px; }
+
+  header { position:sticky; top:0; z-index:20; background:var(--bg-deep); border-bottom:1px solid var(--border);
+    padding:calc(10px + env(safe-area-inset-top)) 14px 10px; }
+  header .wrap { display:flex; align-items:center; gap:10px; padding:0; }
+  .brand { font-weight:700; letter-spacing:.2px; }
+  .brand i { color:var(--accent); font-style:normal; margin-right:6px; }
+  .grow { flex:1; }
+  .pill { display:inline-flex; align-items:center; gap:7px; font-size:12px; color:var(--dim);
+    border:1px solid var(--border); border-radius:999px; padding:4px 10px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--faint); }
+  .dot.ok { background:var(--ok); box-shadow:0 0 0 3px rgba(34,197,94,.18); }
+  .dot.warn { background:var(--warn); } .dot.bad { background:var(--danger); }
+
+  .card { background:var(--surface); border:1px solid var(--border); border-radius:16px; margin-top:14px; overflow:hidden; }
+  .card .pad { padding:14px 16px; }
+  .title { font-size:10px; font-weight:800; letter-spacing:1.4px; color:var(--faint); text-transform:uppercase; margin:0 0 10px; }
+  .muted { color:var(--dim); font-size:13px; }
+
+  .video { position:relative; background:#000; line-height:0; user-select:none; -webkit-user-select:none; }
+  .video img { width:100%; height:auto; display:block; min-height:180px; background:#06070a; cursor:crosshair; touch-action:manipulation; }
+  .badge { position:absolute; top:10px; left:10px; line-height:1; font-size:11px; font-weight:800; letter-spacing:1.4px;
+    background:rgba(10,12,16,.72); color:var(--danger); padding:6px 9px; border-radius:8px; }
+  .badge.off { color:var(--warn); }
+  .badge2 { left:auto; right:10px; color:var(--dim); letter-spacing:.4px; font-weight:600; }
+  .hint { position:absolute; left:0; right:0; bottom:10px; text-align:center; line-height:1; pointer-events:none; }
+  .hint span { display:inline-block; background:rgba(10,12,16,.78); color:#fff; font-size:12px; padding:7px 12px; border-radius:999px; }
+  .ring { position:absolute; width:46px; height:46px; margin:-23px 0 0 -23px; border:3px solid var(--accent);
+    border-radius:50%; pointer-events:none; opacity:0; }
+  .ring.show { animation:ring 1.2s ease-out; }
+  @keyframes ring { 0%{opacity:1; transform:scale(.5)} 100%{opacity:0; transform:scale(1.5)} }
+
+  button { font:inherit; font-weight:700; font-size:14px; border:0; border-radius:11px; padding:12px 14px;
+    background:var(--accent); color:#fff; cursor:pointer; }
+  button:active { transform:scale(.98); }
+  button.ghost { background:transparent; border:1px solid var(--border); color:var(--dim); }
+  button.danger { background:var(--danger); }
+  button.small { padding:8px 11px; font-size:12px; }
+  button[disabled] { opacity:.4; }
+  .row { display:flex; gap:10px; } .row > * { flex:1; }
+
+  /* çocuk kartları */
+  .kid { display:flex; align-items:center; gap:12px; padding:12px 0; border-top:1px solid var(--border); }
+  .kid:first-child { border-top:0; padding-top:0; }
+  .kid .big { width:44px; height:44px; border-radius:12px; display:grid; place-items:center; font-size:20px; font-weight:800;
+    background:var(--surface-2); border:1px solid var(--border); flex:none; }
+  .kid h2 { margin:0; font-size:16px; } .kid p { margin:2px 0 0; color:var(--dim); font-size:13px; }
+  .kid .bar { height:5px; background:var(--border); border-radius:3px; margin-top:8px; overflow:hidden; display:none; }
+  .kid .bar > div { height:100%; width:0; background:var(--warn); transition:width .3s linear; }
+  .kid.ok .big { border-color:var(--ok); color:var(--ok); } .kid.ok h2 { color:var(--ok); }
+  .kid.warn .big { border-color:var(--warn); color:var(--warn); } .kid.warn h2 { color:var(--warn); }
+  .kid.bad .big { border-color:var(--danger); color:var(--danger); } .kid.bad h2 { color:var(--danger); }
+  .kid.info h2 { color:var(--accent); } .kid.info .big { color:var(--accent); }
+  .empty { text-align:center; padding:8px 0 4px; color:var(--dim); }
+  .empty b { display:block; font-size:30px; margin-bottom:4px; }
+  .seen { margin-top:12px; font-size:12px; color:var(--faint); }
+  .seen b { color:var(--dim); }
+
+  .set { padding:12px 0; border-top:1px solid var(--border); }
+  .set:first-of-type { border-top:0; padding-top:0; }
+  .set .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; font-weight:600; }
+  .set .val { color:var(--accent); font-size:13px; font-weight:700; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .switch { position:relative; width:46px; height:26px; flex:none; }
+  .switch input { opacity:0; width:100%; height:100%; position:absolute; margin:0; cursor:pointer; z-index:1; }
+  .switch span { position:absolute; inset:0; background:#39404d; border-radius:13px; transition:.15s; }
+  .switch span::after { content:''; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#fff; transition:.15s; }
+  .switch input:checked + span { background:var(--accent); } .switch input:checked + span::after { left:23px; }
+
+  .events { list-style:none; margin:0; padding:0; max-height:240px; overflow:auto; font:12px/1.5 ui-monospace,Consolas,monospace; }
+  .events li { padding:4px 0; border-bottom:1px solid rgba(255,255,255,.04); color:var(--dim); }
+  .events li b { color:var(--faint); font-weight:400; margin-right:8px; }
+  .events li.hot { color:var(--danger); } .events li.fight { color:var(--fight); } .events li.key { color:var(--text); }
+
+  .soundbar { margin-top:14px; display:none; }
+  .soundbar button { width:100%; background:var(--surface-2); border:1px solid var(--accent); color:var(--text); }
+
+  /* alt sayfa (etiketle) */
+  .sheet-bg { position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:40; display:none; }
+  .sheet { position:fixed; left:0; right:0; bottom:0; z-index:41; background:var(--surface); border-top:1px solid var(--border);
+    border-radius:20px 20px 0 0; padding:18px 16px calc(18px + env(safe-area-inset-bottom)); display:none; max-height:92vh; overflow:auto; }
+  .sheet .wrap { padding:0; }
+  .sheet h3 { margin:0 0 4px; font-size:17px; } .sheet p.lead { margin:0 0 12px; color:var(--dim); font-size:13px; }
+  .sheet label.f { display:block; font-size:12px; color:var(--dim); margin:10px 0 6px; font-weight:600; }
+  .sheet input[type=text], .sheet select { width:100%; padding:13px 14px; border-radius:11px; border:1px solid var(--border);
+    background:var(--bg-deep); color:var(--text); font:inherit; }
+  .chips { display:grid; grid-template-columns:repeat(6,1fr); gap:7px; }
+  .chip { padding:10px 0; border-radius:10px; background:var(--bg-deep); border:1px solid var(--border); color:var(--text);
+    font-weight:700; position:relative; }
+  .chip.sel { background:var(--accent); border-color:var(--accent); }
+  .chip.taken { opacity:.3; text-decoration:line-through; }
+  .chip.vis::after { content:''; position:absolute; top:4px; right:5px; width:6px; height:6px; border-radius:50%; background:var(--ok); }
+  .legend { font-size:11px; color:var(--faint); margin-top:6px; } .legend i { display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--ok); margin-right:4px; }
+  .sheet .row { margin-top:16px; }
+  body.sheet-open .sheet, body.sheet-open .sheet-bg { display:block; }
+
+  /* alarm */
+  #alarm { position:fixed; inset:0; z-index:60; display:none; flex-direction:column; align-items:center; justify-content:center;
+    text-align:center; padding:24px; background:#b91c1c; animation:flash 1s steps(1) infinite; }
+  #alarm.fight { background:#7e22ce; } #alarm.camera { background:#92400e; }
+  #alarm .icon { font-size:72px; } #alarm h1 { margin:8px 0 6px; font-size:28px; }
+  #alarm p { margin:0 0 26px; font-size:17px; opacity:.95; }
+  #alarm button { background:#fff; color:#111; font-size:17px; padding:15px 30px; }
+  body.alarm #alarm { display:flex; }
+  @keyframes flash { 0%{filter:brightness(1)} 50%{filter:brightness(.78)} }
+
+  .toast { position:fixed; left:50%; bottom:calc(20px + env(safe-area-inset-bottom)); transform:translateX(-50%) translateY(30px);
+    background:var(--surface-2); border:1px solid var(--border); color:var(--text); padding:11px 16px; border-radius:12px;
+    z-index:80; opacity:0; transition:.25s; max-width:90vw; text-align:center; font-size:14px; pointer-events:none; }
+  .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  .toast.warn { border-color:var(--warn); } .toast.ok { border-color:var(--ok); }
+
+  .pair { display:none; } body.pairing .pair { display:block; }
+  .pair .qr { background:#fff; border-radius:12px; padding:10px; width:190px; height:190px; flex:none; }
+  .pair .qr img { width:100%; height:100%; }
+  .pair .flex { display:flex; gap:16px; align-items:center; }
+  .pair code { font-size:12px; word-break:break-all; color:var(--accent); }
+  .lockbox { display:none; text-align:center; padding:50px 10px; color:var(--dim); }
+  body.locked .lockbox { display:block; } body.locked .app { display:none; }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="brand"><i>◉</i>Oyun Alanı İzleme</div>
+  <div class="grow"></div>
+  <div class="pill"><span class="dot" id="connDot"></span><span id="connTxt">Bağlanıyor…</span></div>
+</div></header>
+
+<div class="wrap">
+  <div class="lockbox">
+    <div style="font-size:42px">🔒</div>
+    <h2 style="color:var(--text)" id="lockTitle">Eşleştirme gerekli</h2>
+    <p id="lockText">Oyun alanındaki <b>QR kodu</b> telefonla okutun<br>ya da bağlantıyı (anahtarıyla birlikte) açın.</p>
+  </div>
+
+  <div class="app">
+    <div class="card pair" id="pairCard"><div class="pad">
+      <p class="title">Telefonları bağla</p>
+      <div class="flex">
+        <div class="qr"><img id="qrImg" alt="QR kod"></div>
+        <div>
+          <p style="margin:0 0 8px">Aileler telefon kamerasıyla QR kodu okutur. <b>Telefon ve PC aynı Wi-Fi'da</b> olmalı.</p>
+          <code id="pairUrl"></code>
+        </div>
+      </div>
+    </div></div>
+
+    <div class="soundbar" id="soundBar"><button id="soundBtn">🔔 Sesli ve titreşimli uyarıyı etkinleştir</button></div>
+
+    <div class="card">
+      <div class="video" id="video">
+        <img id="stream" alt="Canlı görüntü" draggable="false">
+        <div class="badge" id="badge">● CANLI</div>
+        <div class="badge badge2" id="fpsBadge"></div>
+        <div class="ring" id="ring"></div>
+        <div class="hint" id="hint"><span>Çocuğunun üzerine dokun → etiketle</span></div>
+      </div>
+    </div>
+
+    <div class="card"><div class="pad">
+      <p class="title">Çocuklarım</p>
+      <div id="kids"></div>
+      <div class="seen" id="seen"></div>
+      <div class="row" style="margin-top:14px">
+        <button class="ghost" id="btnAddNum">＋ Numarayla ekle</button>
+        <button class="ghost" id="btnTest">Test bildirimi</button>
+      </div>
+    </div></div>
+
+    <div class="card"><div class="pad">
+      <p class="title">Uyarı ayarları</p>
+      <div class="set">
+        <div class="top"><span>Kadraj dışında kalma</span><span class="val" id="vMissing">10 sn</span></div>
+        <input type="range" id="rMissing" min="3" max="60" step="1">
+      </div>
+      <div class="set">
+        <div class="top"><span>Yerde hareketsiz kalma</span><span class="val" id="vGround">60 sn</span></div>
+        <input type="range" id="rGround" min="5" max="180" step="5">
+      </div>
+      <div class="set">
+        <div class="top"><span>Kavga / itiş-kakış uyarısı (deneysel)</span>
+          <label class="switch"><input type="checkbox" id="cFight"><span></span></label></div>
+      </div>
+      <p class="muted" id="ntfyNote" style="display:none;margin:12px 0 0"></p>
+    </div></div>
+
+    <div class="card"><div class="pad">
+      <p class="title">Olay günlüğü</p>
+      <ul class="events" id="events"></ul>
+    </div></div>
+
+    <div class="card"><div class="pad">
+      <p class="muted" style="margin:0 0 12px">Çocuğunuzu teslim aldığınızda takibi bitirin. Çocuğunuza ait tüm kayıtlar silinir ve bu telefona bildirim gelmez.</p>
+      <button class="danger" id="btnCheckout" style="width:100%">Takibi bitir (çıkış)</button>
+    </div></div>
+  </div>
+</div>
+
+<div class="sheet-bg" id="sheetBg"></div>
+<div class="sheet" id="sheet"><div class="wrap">
+  <h3 id="sheetTitle">Bu çocuğu etiketle</h3>
+  <p class="lead" id="sheetLead">Etiket sabit kalır: çocuğunuz kadrajdan çıkıp dönse bile yaka numarasından ya da kıyafetinden tanınır.</p>
+  <div id="childPick" style="display:none">
+    <label class="f" for="childSel">Hangi çocuk?</label>
+    <select id="childSel"></select>
+  </div>
+  <label class="f" for="nameInput">Adı (isteğe bağlı)</label>
+  <input type="text" id="nameInput" maxlength="24" placeholder="Örn. Ayşe" autocomplete="off">
+  <label class="f" id="numLabel">Yaka numarası</label>
+  <div class="chips" id="chips"></div>
+  <div class="legend"><i></i>şu an kadrajda okunan numara · soluk: başka ailede kayıtlı</div>
+  <div class="row"><button class="ghost" id="btnCancel">Vazgeç</button><button id="btnConfirm">Etiketle</button></div>
+</div></div>
+
+<div id="alarm"><div class="icon" id="aIcon">🚨</div><h1 id="aTitle">ALARM</h1><p id="aSub"></p>
+  <button id="btnAck">Sesi kapat</button></div>
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  let KEY = params.get('key') || localStorage.getItem('oi_key') || '';
+  if (params.get('key')) localStorage.setItem('oi_key', KEY);
+  // Bu telefona özel kalıcı aile kimliği (güvenli olmayan http bağlamında da çalışan rastgele üretim)
+  let CID = localStorage.getItem('oi_cid');
+  if (!CID) {
+    const b = new Uint8Array(12); crypto.getRandomValues(b);
+    CID = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem('oi_cid', CID);
+  }
+  if (!KEY) document.body.classList.add('locked');
+  if (params.get('pair')) document.body.classList.add('pairing');
+
+  const MAXN = 17;
+  let ws = null, retry = 1000, lastStatus = null, pendingTap = null, sheetMode = 'tap', acked = null, dragging = false, selNumber = null;
+
+  // ---------------- yardımcılar ----------------
+  function toast(text, level) {
+    const t = $('toast'); t.textContent = text; t.className = 'toast show ' + (level || '');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.className = 'toast', 3400);
+  }
+  function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+  const fmt = n => Math.max(0, Math.round(n));
+  const kidLabel = k => k.name || (k.number ? `${k.number} numaralı çocuk` : 'Çocuk');
+
+  // ---------------- ses / titreşim ----------------
+  let actx = null, audioOn = false, siren = null;
+  function unlockAudio() {
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      actx.resume(); audioOn = true;
+      $('soundBar').style.display = 'none';
+      beep(660, .12);
+      if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+    } catch (e) {}
+  }
+  function beep(freq, dur) {
+    if (!audioOn || !actx) return;
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'square'; o.frequency.value = freq; g.gain.value = .0001;
+    o.connect(g); g.connect(actx.destination);
+    const t = actx.currentTime;
+    g.gain.exponentialRampToValueAtTime(.25, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    o.start(t); o.stop(t + dur + .02);
+  }
+  // Tarayıcılar kullanıcı sayfaya hiç dokunmadan titreşime izin vermez; sessizce atla.
+  function vib(p) {
+    try { if (navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(p); } catch (e) {}
+  }
+  function startSiren() {
+    if (siren) return; let hi = false;
+    const tick = () => { beep(hi ? 880 : 640, .42); hi = !hi; vib(350); };
+    tick(); siren = setInterval(tick, 520);
+  }
+  function stopSiren() { clearInterval(siren); siren = null; vib(0); }
+  $('soundBtn').onclick = unlockAudio;
+  document.addEventListener('pointerdown', () => { if (!audioOn) unlockAudio(); });
+
+  // ---------------- alarm ekranı ----------------
+  const REASON = {
+    missing: ['🚪', 'Çocuk kadraj dışında'], fall: ['🤕', 'Düşme alarmı'],
+    fight: ['⚠️', 'Olası kavga'], camera: ['📷', 'Kamera bağlantısı koptu'],
+  };
+  function renderAlarm(st) {
+    const a = st.alarm;
+    const key = a.active ? `${a.child_id}:${a.reason}` : null;
+    const show = a.active && acked !== key;
+    document.body.classList.toggle('alarm', show);
+    if (!show) { stopSiren(); if (!a.active) acked = null; return; }
+    const kid = st.children.find(k => k.id === a.child_id);
+    const who = kid ? kidLabel(kid) : 'Çocuk';
+    const [icon, title] = REASON[a.reason] || ['🚨', 'ALARM'];
+    let sub = '';
+    if (a.reason === 'missing') sub = `${who} ${fmt(kid.missing_elapsed)} sn'dir görüntüde değil`;
+    else if (a.reason === 'fall') sub = `${who} ${fmt(kid.on_ground)} sn'dir yerde hareketsiz`;
+    else if (a.reason === 'fight') sub = `${who} yoğun temaslı bir harekete karışmış olabilir`;
+    else if (a.reason === 'camera') sub = 'İzleme durdu — oyun alanı personeline haber verin';
+    $('aIcon').textContent = icon; $('aTitle').textContent = title; $('aSub').textContent = sub;
+    $('alarm').className = a.reason === 'fight' ? 'fight' : a.reason === 'camera' ? 'camera' : '';
+    startSiren();
+  }
+  $('btnAck').onclick = () => {
+    if (lastStatus && lastStatus.alarm.active) acked = `${lastStatus.alarm.child_id}:${lastStatus.alarm.reason}`;
+    stopSiren(); document.body.classList.remove('alarm');
+  };
+
+  function systemNotify(a) {
+    try {
+      if (a.kind === 'start' && 'Notification' in window && Notification.permission === 'granted' && document.hidden)
+        new Notification(a.title, { body: a.message, tag: 'oyun-alani', requireInteraction: true });
+    } catch (e) { /* mobil tarayıcılar yapıcıyı desteklemeyebilir — ntfy kullan */ }
+  }
+
+  // ---------------- çocuk kartları ----------------
+  function kidView(st, k) {
+    const who = kidLabel(k);
+    const out = { tone: 'info', title: who, sub: '', progress: null };
+    if (!st.camera_ok) { out.tone = 'warn'; out.sub = 'Kamera bağlı değil — izleme duraklı'; return out; }
+    if (k.alarm === 'fall') { out.tone = 'bad'; out.title = `${who} yerde!`; out.sub = `${fmt(k.on_ground)} sn'dir hareketsiz`; }
+    else if (k.alarm === 'missing') { out.tone = 'bad'; out.title = `${who} kadraj dışında!`; out.sub = `${fmt(k.missing_elapsed)} sn'dir görünmüyor`; }
+    else if (k.alarm === 'fight') { out.tone = 'bad'; out.sub = 'Olası kavga / itiş-kakış'; }
+    else if (k.alarm === 'camera') { out.tone = 'warn'; out.sub = 'Kamera bağlantısı koptu'; }
+    else if (k.fall_state === 'monitoring') {
+      out.tone = 'warn'; out.title = `${who} yerde`;
+      out.sub = `Alarma ${fmt(k.ground_limit - k.on_ground)} sn kaldı`; out.progress = k.on_ground / k.ground_limit;
+    } else if (k.state === 'missing' || k.state === 'alarm') {
+      out.tone = 'warn'; out.title = `${who} kadraj dışında`;
+      out.sub = `Alarma ${fmt(k.missing_limit - k.missing_elapsed)} sn kaldı`; out.progress = k.missing_elapsed / k.missing_limit;
+    } else if (k.state === 'searching') {
+      out.tone = 'info';
+      out.sub = k.number ? `${k.number} numaralı çocuk aranıyor — numarası okununca bağlanır` : 'Kadrajda görününce otomatik bağlanır';
+    } else { out.tone = 'ok'; out.sub = k.number ? `Görünüyor · yaka no ${k.number}` : 'Görünüyor · numara henüz okunmadı (kıyafetten takip)'; }
+    return out;
+  }
+  let kidsSig = '';
+  function renderKids(st) {
+    const wrap = $('kids');
+    if (!st.children.length) {
+      const sig = 'empty'; if (kidsSig === sig) return; kidsSig = sig;
+      wrap.replaceChildren();
+      const e = document.createElement('div'); e.className = 'empty';
+      e.innerHTML = '<b>👆</b>Henüz çocuk eklenmedi.<br><span class="muted">Videoda çocuğunuzun üzerine dokunun ya da “Numarayla ekle”yi kullanın.</span>';
+      wrap.appendChild(e); return;
+    }
+    const views = st.children.map(k => [k, kidView(st, k)]);
+    const sig = JSON.stringify(views.map(([k, v]) => [k.id, v.tone, v.title, v.sub, v.progress == null ? null : Math.round(v.progress * 50)]));
+    if (sig === kidsSig) return; kidsSig = sig;
+    wrap.replaceChildren();
+    views.forEach(([k, v]) => {
+      const row = document.createElement('div'); row.className = 'kid ' + v.tone;
+      const big = document.createElement('div'); big.className = 'big'; big.textContent = k.number != null ? k.number : '•';
+      const mid = document.createElement('div'); mid.className = 'grow';
+      const h = document.createElement('h2'); h.textContent = v.title;
+      const p = document.createElement('p'); p.textContent = v.sub;
+      mid.append(h, p);
+      if (v.progress != null) {
+        const bar = document.createElement('div'); bar.className = 'bar'; bar.style.display = 'block';
+        const fill = document.createElement('div'); fill.style.width = Math.min(100, v.progress * 100) + '%'; bar.appendChild(fill); mid.appendChild(bar);
+      }
+      const rm = document.createElement('button'); rm.className = 'ghost small'; rm.textContent = 'Kaldır';
+      rm.onclick = () => { if (confirm(`${kidLabel(k)} takipten çıkarılsın mı?`)) send({ cmd: 'untag', child_id: k.id }); };
+      row.append(big, mid, rm); wrap.appendChild(row);
+    });
+  }
+
+  function renderStatus(st) {
+    lastStatus = st;
+    renderKids(st);
+    const live = st.camera_ok;
+    $('badge').textContent = live ? '● CANLI' : '● KAMERA YOK'; $('badge').className = 'badge' + (live ? '' : ' off');
+    $('fpsBadge').textContent = live ? `${st.persons} kişi · ${st.fps} fps` : '';
+    $('hint').style.display = (!st.children.length && live) ? '' : 'none';
+    $('btnAddNum').disabled = st.children.length >= st.max_children;
+
+    const vis = st.visible || [];
+    $('seen').innerHTML = !st.numbers_ready ? 'Numara okuyucu hazırlanıyor…'
+      : vis.length ? `Kadrajda okunan yaka numaraları: <b>${vis.join(', ')}</b>` : 'Kadrajda okunan yaka numarası yok';
+
+    if (!dragging) {
+      const s = st.settings;
+      $('rMissing').value = s.missing_seconds; $('vMissing').textContent = s.missing_seconds + ' sn';
+      $('rGround').value = s.ground_seconds; $('vGround').textContent = s.ground_seconds + ' sn';
+      $('cFight').checked = s.fight_alerts;
+    }
+    const note = $('ntfyNote');
+    if (st.ntfy && st.ntfy.enabled && st.ntfy.topic) {
+      note.style.display = ''; note.textContent = `Sayfa kapalıyken bildirim için ntfy uygulamasında şu konuya abone olun: ${st.ntfy.topic}`;
+    } else note.style.display = 'none';
+    if ($('sheet').style.display === 'block' || document.body.classList.contains('sheet-open')) paintChips();
+    renderAlarm(st);
+  }
+
+  function addEvent(e) {
+    const li = document.createElement('li');
+    const b = document.createElement('b'); b.textContent = e.ts; li.appendChild(b);
+    li.appendChild(document.createTextNode(e.text));
+    const low = e.text.toLowerCase();
+    if (low.includes('kavga')) li.className = 'fight';
+    else if (low.includes('alarm') || low.includes('düş') || low.includes('hata') || low.includes('kopt')) li.className = 'hot';
+    else if (low.includes('etiket') || low.includes('hedef') || low.includes('numara')) li.className = 'key';
+    const ul = $('events'); ul.insertBefore(li, ul.firstChild);
+    while (ul.children.length > 80) ul.removeChild(ul.lastChild);
+  }
+
+  // ---------------- bağlantı ----------------
+  function setConn(state) {
+    $('connDot').className = 'dot ' + (state === 'ok' ? 'ok' : state === 'bad' ? 'bad' : 'warn');
+    $('connTxt').textContent = state === 'ok' ? 'Bağlı' : state === 'bad' ? 'Bağlanamadı' : 'Bağlanıyor…';
+  }
+  function lock(title, text) {
+    $('lockTitle').textContent = title; $('lockText').textContent = text; document.body.classList.add('locked');
+  }
+  function loadStream() {
+    $('stream').src = `/stream.mjpg?key=${encodeURIComponent(KEY)}&cid=${CID}&t=${Date.now()}`;
+  }
+  $('stream').onerror = () => setTimeout(() => { if (ws && ws.readyState === 1) loadStream(); }, 2000);
+
+  function connect() {
+    if (!KEY) return;
+    setConn('wait');
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${proto}://${location.host}/ws?key=${encodeURIComponent(KEY)}&cid=${CID}`);
+    ws.onopen = () => { retry = 1000; setConn('ok'); loadStream(); };
+    ws.onclose = ev => {
+      if (ev.code === 4401) { setConn('bad'); lock('Eşleştirme gerekli', 'Erişim anahtarı geçersiz. Oyun alanındaki QR kodu yeniden okutun.'); return; }
+      if (ev.code === 4429) { setConn('bad'); lock('Sunucu dolu', 'Şu an yeni aile eklenemiyor. Oyun alanı personeline haber verin.'); return; }
+      setConn('wait'); setTimeout(connect, retry); retry = Math.min(retry * 1.6, 8000);
+    };
+    ws.onmessage = ev => {
+      const m = JSON.parse(ev.data);
+      if (m.type === 'hello') { m.events.forEach(addEvent); renderStatus(m.status); }
+      else if (m.type === 'status') renderStatus(m);
+      else if (m.type === 'event') addEvent(m);
+      else if (m.type === 'toast') toast(m.text, m.level);
+      else if (m.type === 'alert') {
+        systemNotify(m);
+        if (m.kind === 'test') { toast('🔔 ' + m.message, 'ok'); beep(880, .25); vib([150, 80, 150]); }
+        else if (m.kind === 'clear') toast('✅ ' + m.message, 'ok');
+      }
+    };
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { if (!ws || ws.readyState > 1) connect(); else loadStream(); }
+  });
+
+  // ---------------- etiketleme sayfası ----------------
+  function paintChips() {
+    const st = lastStatus; if (!st) return;
+    const chipsEl = $('chips');
+    if (!chipsEl.children.length) {
+      for (let n = 1; n <= MAXN; n++) {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'chip'; b.textContent = n; b.dataset.n = n;
+        b.onclick = () => { if (b.classList.contains('taken')) return; selNumber = (selNumber === n) ? null : n; paintChips(); };
+        chipsEl.appendChild(b);
+      }
+    }
+    const editing = $('childSel').value;                       // düzenlenen çocuk (yeni = '')
+    const mine = new Set(st.children.filter(k => k.id !== editing && k.number != null).map(k => k.number));
+    const taken = new Set([...(st.taken || []), ...mine]);
+    const vis = new Set(st.visible || []);
+    [...chipsEl.children].forEach(b => {
+      const n = Number(b.dataset.n);
+      b.classList.toggle('taken', taken.has(n));
+      b.classList.toggle('vis', vis.has(n));
+      b.classList.toggle('sel', selNumber === n);
+    });
+  }
+  function openSheet(mode, tap) {
+    sheetMode = mode; pendingTap = tap || null;
+    const st = lastStatus || { children: [], max_children: 4 };
+    $('sheetTitle').textContent = mode === 'tap' ? 'Bu çocuğu etiketle' : 'Numarayla çocuk ekle';
+    $('sheetLead').textContent = mode === 'tap'
+      ? 'Çocuğunuzun yakasında numara varsa seçin (boş bırakırsanız kameranın okuduğu numara kullanılır).'
+      : 'Çocuğunuzun yaka numarasını seçin. Numara kadrajda okunduğunda takip otomatik başlar.';
+    $('numLabel').textContent = mode === 'tap' ? 'Yaka numarası (isteğe bağlı)' : 'Yaka numarası';
+    $('btnConfirm').textContent = mode === 'tap' ? 'Etiketle' : 'Ekle';
+    // hangi çocuk: yeni ya da var olan (yeniden etiketle)
+    const sel = $('childSel'); sel.replaceChildren();
+    const nw = document.createElement('option'); nw.value = ''; nw.textContent = '＋ Yeni çocuk'; sel.appendChild(nw);
+    st.children.forEach(k => { const o = document.createElement('option'); o.value = k.id; o.textContent = kidLabel(k) + ' (yeniden etiketle)'; sel.appendChild(o); });
+    sel.value = st.children.length >= st.max_children && st.children.length ? st.children[0].id : '';
+    $('childPick').style.display = st.children.length ? '' : 'none';
+    sel.onchange = () => { fillFromChild(); paintChips(); };
+    selNumber = null; $('nameInput').value = '';
+    fillFromChild();
+    paintChips();
+    document.body.classList.add('sheet-open');
+    if (mode === 'tap') setTimeout(() => $('nameInput').focus(), 150);
+  }
+  function fillFromChild() {
+    const st = lastStatus; const id = $('childSel').value; if (!st) return;
+    const k = st.children.find(x => x.id === id);
+    $('nameInput').value = k ? (k.name || '') : '';
+    selNumber = k && k.number != null ? k.number : null;
+  }
+  function closeSheet() { document.body.classList.remove('sheet-open'); pendingTap = null; }
+  $('btnCancel').onclick = closeSheet; $('sheetBg').onclick = closeSheet;
+  function confirmSheet() {
+    const name = $('nameInput').value.trim();
+    const child_id = $('childSel').value || null;
+    if (sheetMode === 'tap') {
+      if (!pendingTap) return;
+      send({ cmd: 'tag', x: pendingTap.x, y: pendingTap.y, name, number: selNumber, child_id });
+      toast('Etiketleniyor…');
+    } else {
+      if (selNumber == null) { toast('Lütfen bir numara seçin', 'warn'); return; }
+      send({ cmd: 'tag_number', number: selNumber, name, child_id });
+      toast('Eklendi — numara okununca takip başlar');
+    }
+    closeSheet();
+  }
+  $('btnConfirm').onclick = confirmSheet;
+  $('nameInput').addEventListener('keydown', e => { if (e.key === 'Enter') confirmSheet(); });
+
+  $('stream').addEventListener('click', ev => {
+    const r = $('stream').getBoundingClientRect();
+    const tap = { x: (ev.clientX - r.left) / r.width, y: (ev.clientY - r.top) / r.height };
+    const ring = $('ring'); ring.style.left = (ev.clientX - r.left) + 'px'; ring.style.top = (ev.clientY - r.top) + 'px';
+    ring.classList.remove('show'); void ring.offsetWidth; ring.classList.add('show');
+    openSheet('tap', tap);
+  });
+  $('btnAddNum').onclick = () => openSheet('number');
+  $('btnTest').onclick = () => { unlockAudio(); send({ cmd: 'test_alert' }); };
+  $('btnCheckout').onclick = () => {
+    if (confirm('Takip bitirilsin mi? Çocuğunuza ait tüm kayıtlar silinir ve bildirimler durur.')) send({ cmd: 'checkout' });
+  };
+
+  // ---------------- ayarlar ----------------
+  function bindRange(id, label, key) {
+    const el = $(id);
+    el.addEventListener('input', () => { dragging = true; $(label).textContent = el.value + ' sn'; });
+    el.addEventListener('change', () => { dragging = false; send({ cmd: 'settings', [key]: Number(el.value) }); });
+  }
+  bindRange('rMissing', 'vMissing', 'missing_seconds');
+  bindRange('rGround', 'vGround', 'ground_seconds');
+  $('cFight').addEventListener('change', () => send({ cmd: 'settings', fight_alerts: $('cFight').checked }));
+
+  // ---------------- eşleştirme paneli (PC'de ?pair=1) ----------------
+  if (KEY && params.get('pair')) {
+    $('qrImg').src = `/qr.svg?key=${encodeURIComponent(KEY)}`;
+    fetch(`/api/pairing?key=${encodeURIComponent(KEY)}`).then(r => r.json()).then(j => { $('pairUrl').textContent = j.url; }).catch(() => {});
+  }
+
+  if (KEY) $('soundBar').style.display = 'block';
+  connect();
+})();
+</script>
+</body>
+</html>
